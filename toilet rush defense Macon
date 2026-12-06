@@ -1,0 +1,517 @@
+-- โหลด Rayfield UI Library
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+
+-- สร้างหน้าต่างหลัก
+local Window = Rayfield:CreateWindow({
+   Name = "Toilet Rush Defense | Macro System",
+   LoadingTitle = "กำลังโหลดระบบมาโคร...",
+   LoadingSubtitle = "by Rayfield UI",
+   ConfigurationSaving = {
+      Enabled = true,
+      FolderName = "TRD_Macro",
+      FileName = "MacroConfig"
+   },
+   KeySystem = false
+})
+
+local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualUser = game:GetService("VirtualUser")
+local LocalPlayer = Players.LocalPlayer
+
+-- ตัวแปรสำหรับระบบ Macro และตัวช่วยเสริม
+local isRecording = false
+local isPlaying = false
+local macroData = {}
+local recordStartTime = 0
+local macroFolder = "TRD_Saved_Macros"
+local selectedFileName = "stage1_macro"
+local autoSpeed2x = false
+local autoSkip = false
+local autoReplay = false
+local antiAfk = true
+
+-- สร้างโฟลเดอร์เก็บไฟล์มาโครหากยังไม่มี
+local function ensureFolder()
+   if typeof(makefolder) == "function" and typeof(isfolder) == "function" then
+      if not isfolder(macroFolder) then
+         makefolder(macroFolder)
+      end
+   end
+end
+ensureFolder()
+
+-- แปลง Instance Path เป็น string เพื่อให้ JSONEncode รองรับ
+local function instanceToPath(inst)
+   if typeof(inst) == "Instance" then
+      return inst:GetFullName()
+   end
+   return nil
+end
+
+-- แปลง string path กลับเป็น Instance ในเกม
+local function pathToInstance(path)
+   if type(path) ~= "string" or path == "" then
+      return nil
+   end
+   local current = game
+   for _, part in ipairs(string.split(path, ".")) do
+      current = current:FindFirstChild(part)
+      if not current then
+         return nil
+      end
+   end
+   return current
+end
+
+-- บันทึกข้อมูลมาโครลงไฟล์ (.json)
+local function saveMacroToFile(fileName)
+   if #macroData == 0 then
+      Rayfield:Notify({
+         Title = "บันทึกไม่สำเร็จ",
+         Content = "ยังไม่มีข้อมูลมาโครให้บันทึก กรุณาอัดมาโครก่อน",
+         Duration = 3,
+      })
+      return
+   end
+
+   if typeof(writefile) ~= "function" then
+      Rayfield:Notify({
+         Title = "ไม่รองรับระบบไฟล์",
+         Content = "Executor ของคุณไม่รองรับฟังก์ชัน writefile",
+         Duration = 4,
+      })
+      return
+   end
+
+   ensureFolder()
+
+   local serializable = {}
+   for _, action in ipairs(macroData) do
+      local path = instanceToPath(action.remote)
+      if path then
+         table.insert(serializable, {
+            time = action.time,
+            remotePath = path,
+            args = action.args
+         })
+      end
+   end
+
+   local cleanName = tostring(fileName):gsub("[^%w_%-]", "_")
+   if cleanName == "" then
+      cleanName = "default_macro"
+   end
+
+   local fullPath = macroFolder .. "/" .. cleanName .. ".json"
+   local encoded = HttpService:JSONEncode(serializable)
+   writefile(fullPath, encoded)
+
+   Rayfield:Notify({
+      Title = "บันทึกไฟล์สำเร็จ",
+      Content = "บันทึก " .. #serializable .. " คำสั่ง ไปที่ " .. fullPath,
+      Duration = 4,
+   })
+end
+
+-- โหลดข้อมูลมาโครจากไฟล์ (.json)
+local function loadMacroFromFile(fileName)
+   if typeof(readfile) ~= "function" or typeof(isfile) ~= "function" then
+      Rayfield:Notify({
+         Title = "ไม่รองรับระบบไฟล์",
+         Content = "Executor ของคุณไม่รองรับฟังก์ชัน readfile/isfile",
+         Duration = 4,
+      })
+      return
+   end
+
+   local cleanName = tostring(fileName):gsub("[^%w_%-]", "_")
+   local fullPath = macroFolder .. "/" .. cleanName .. ".json"
+
+   if not isfile(fullPath) then
+      Rayfield:Notify({
+         Title = "ไม่พบไฟล์",
+         Content = "ไม่พบไฟล์ " .. fullPath .. " กรุณาตรวจสอบชื่อไฟล์",
+         Duration = 4,
+      })
+      return
+   end
+
+   local ok, decoded = pcall(function()
+      return HttpService:JSONDecode(readfile(fullPath))
+   end)
+
+   if not ok or type(decoded) ~= "table" then
+      Rayfield:Notify({
+         Title = "โหลดไฟล์ไม่สำเร็จ",
+         Content = "ไฟล์มาโครเสียหายหรือรูปแบบไม่ถูกต้อง",
+         Duration = 4,
+      })
+      return
+   end
+
+   local loadedData = {}
+   for _, item in ipairs(decoded) do
+      local remoteInst = pathToInstance(item.remotePath)
+      if remoteInst then
+         table.insert(loadedData, {
+            time = tonumber(item.time) or 0,
+            remote = remoteInst,
+            args = item.args or {}
+         })
+      end
+   end
+
+   macroData = loadedData
+   Rayfield:Notify({
+      Title = "โหลดไฟล์สำเร็จ",
+      Content = "โหลดมาโครจาก " .. fullPath .. " จำนวน " .. #macroData .. " คำสั่ง",
+      Duration = 4,
+   })
+end
+
+-- ฟังก์ชันกดปุ่มบน UI (รองรับทั้ง firesignal และ VirtualInputManager)
+local function clickGuiButton(btn)
+   if typeof(firesignal) == "function" then
+      pcall(function() firesignal(btn.MouseButton1Click) end)
+      pcall(function() firesignal(btn.Activated) end)
+   end
+   local vim = game:GetService("VirtualInputManager")
+   if vim and btn.AbsoluteSize.X > 0 and btn.AbsoluteSize.Y > 0 then
+      local pos = btn.AbsolutePosition
+      local size = btn.AbsoluteSize
+      local cx = pos.X + (size.X / 2)
+      local cy = pos.Y + (size.Y / 2) + 36
+      vim:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+      task.wait(0.05)
+      vim:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+   end
+end
+
+-- ตรวจสอบว่า UI แสดงผลอยู่จริงหรือไม่
+local function isGuiVisible(guiObject)
+   local current = guiObject
+   while current and current:IsA("GuiObject") do
+      if not current.Visible then
+         return false
+      end
+      current = current.Parent
+   end
+   if current and current:IsA("LayerCollector") then
+      return current.Enabled
+   end
+   return true
+end
+
+-- ดึงข้อความทั้งหมดจากปุ่มและ TextLabel ลูก
+local function getButtonText(gui)
+   local textLower = gui:IsA("TextButton") and gui.Text:lower() or ""
+   for _, child in ipairs(gui:GetDescendants()) do
+      if child:IsA("TextLabel") then
+         textLower = textLower .. " " .. child.Text:lower()
+      end
+   end
+   return textLower
+end
+
+-- ระบบ Anti-AFK พื้นฐาน
+LocalPlayer.Idled:Connect(function()
+   if antiAfk then
+      VirtualUser:CaptureController()
+      VirtualUser:ClickButton2(Vector2.new())
+   end
+end)
+
+-- ==========================================
+-- ระบบดักจับการวาง/อัปเกรดยูนิต (Hook Remote)
+-- ==========================================
+local mt = getrawmetatable(game)
+local oldNamecall = mt.__namecall
+setreadonly(mt, false)
+
+mt.__namecall = newcclosure(function(self, ...)
+   local method = getnamecallmethod()
+   local args = {...}
+
+   if isRecording and method == "FireServer" then
+      local remoteName = tostring(self.Name)
+      if string.find(remoteName:lower(), "place") or 
+         string.find(remoteName:lower(), "spawn") or 
+         string.find(remoteName:lower(), "upgrade") or 
+         string.find(remoteName:lower(), "sell") or
+         string.find(remoteName:lower(), "unit") then
+         
+         table.insert(macroData, {
+            time = tick() - recordStartTime,
+            remote = self,
+            args = args
+         })
+      end
+   end
+
+   return oldNamecall(self, ...)
+end)
+setreadonly(mt, true)
+
+-- ==========================================
+-- ฟังก์ชันเล่นมาโครซ้ำ (Play Macro)
+-- ==========================================
+local function playMacro()
+   task.spawn(function()
+      while isPlaying do
+         if #macroData == 0 then
+            Rayfield:Notify({
+               Title = "แจ้งเตือน",
+               Content = "ยังไม่มีข้อมูลมาโคร กรุณากด Record หรือ Load ไฟล์ก่อน",
+               Duration = 3,
+            })
+            isPlaying = false
+            break
+         end
+
+         local playStartTime = tick()
+         for _, action in ipairs(macroData) do
+            if not isPlaying then break end
+            
+            local waitTime = action.time - (tick() - playStartTime)
+            if waitTime > 0 then
+               task.wait(waitTime)
+            end
+
+            if action.remote and action.remote.Parent then
+               action.remote:FireServer(unpack(action.args or {}))
+            end
+         end
+
+         task.wait(3)
+      end
+   end)
+end
+
+-- ==========================================
+-- สร้างแท็บและปุ่มควบคุมใน Rayfield UI
+-- ==========================================
+local MainTab = Window:CreateTab("ระบบมาโคร (Macro)", 4483362458)
+
+MainTab:CreateSection("ควบคุมการบันทึกและเล่นซ้ำ")
+
+MainTab:CreateToggle({
+   Name = "เริ่มบันทึกมาโคร (Record Macro)",
+   CurrentValue = false,
+   Flag = "RecordToggle",
+   Callback = function(Value)
+      isRecording = Value
+      if isRecording then
+         isPlaying = false
+         macroData = {}
+         recordStartTime = tick()
+         Rayfield:Notify({
+            Title = "เริ่มการบันทึก",
+            Content = "กำลังบันทึกการวางและอัปเกรดยูนิต...",
+            Duration = 3,
+         })
+      else
+         Rayfield:Notify({
+            Title = "หยุดการบันทึก",
+            Content = "บันทึกสำเร็จทั้งหมด " .. tostring(#macroData) .. " คำสั่ง",
+            Duration = 3,
+         })
+      end
+   end,
+})
+
+MainTab:CreateToggle({
+   Name = "เล่นมาโครอัตโนมัติ (Play Macro Loop)",
+   CurrentValue = false,
+   Flag = "PlayToggle",
+   Callback = function(Value)
+      isPlaying = Value
+      if isPlaying then
+         isRecording = false
+         Rayfield:Notify({
+            Title = "เริ่มเล่นมาโคร",
+            Content = "ระบบกำลังทำงานอัตโนมัติตามที่บันทึกไว้",
+            Duration = 3,
+         })
+         playMacro()
+      else
+         Rayfield:Notify({
+            Title = "หยุดเล่นมาโคร",
+            Content = "หยุดการทำงานของมาโครแล้ว",
+            Duration = 3,
+         })
+      end
+   end,
+})
+
+MainTab:CreateButton({
+   Name = "ล้างข้อมูลที่บันทึกไว้ (Clear Macro)",
+   Callback = function()
+      macroData = {}
+      Rayfield:Notify({
+         Title = "ล้างข้อมูลสำเร็จ",
+         Content = "ลบข้อมูลมาโครทั้งหมดเรียบร้อยแล้ว",
+         Duration = 2,
+      })
+   end,
+})
+
+MainTab:CreateSection("บันทึกและโหลดไฟล์มาโคร (Save / Load)")
+
+MainTab:CreateInput({
+   Name = "ชื่อไฟล์มาโคร (ไม่ต้องใส่ .json)",
+   PlaceholderText = "เช่น stage1_macro",
+   RemoveTextAfterFocusLost = false,
+   Flag = "MacroFileName",
+   Callback = function(Text)
+      if Text and Text ~= "" then
+         selectedFileName = Text
+      end
+   end,
+})
+
+MainTab:CreateButton({
+   Name = "บันทึกไฟล์มาโคร (Save Macro)",
+   Callback = function()
+      saveMacroToFile(selectedFileName)
+   end,
+})
+
+MainTab:CreateButton({
+   Name = "โหลดไฟล์มาโคร (Load Macro)",
+   Callback = function()
+      loadMacroFromFile(selectedFileName)
+   end,
+})
+
+-- แท็บตั้งค่าเสริม
+local MiscTab = Window:CreateTab("ตัวช่วยเสริม (Misc)", 4483362458)
+MiscTab:CreateSection("ตั้งค่าอัตโนมัติ")
+
+-- 1. ออโต้กดความเร็ว x2
+MiscTab:CreateToggle({
+   Name = "Auto 2x Speed (ออโต้กดความเร็ว x2)",
+   CurrentValue = false,
+   Flag = "AutoSpeed2x",
+   Callback = function(Value)
+      autoSpeed2x = Value
+      task.spawn(function()
+         while autoSpeed2x do
+            -- ตรวจสอบสถานะความเร็วปัจจุบันจาก Workspace/ReplicatedStorage (ถ้ามี)
+            local speedVal = workspace:FindFirstChild("GameSpeed") or ReplicatedStorage:FindFirstChild("GameSpeed") or workspace:FindFirstChild("Speed")
+            local isAlready2x = speedVal and (tonumber(speedVal.Value) == 2 or tostring(speedVal.Value) == "2x")
+
+            if not isAlready2x then
+               -- ค้นหาปุ่มความเร็ว 1x ที่แสดงอยู่บนหน้าจอเพื่อกดสลับเป็น 2x
+               local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+               if playerGui then
+                  for _, gui in ipairs(playerGui:GetDescendants()) do
+                     if (gui:IsA("TextButton") or gui:IsA("ImageButton")) and isGuiVisible(gui) then
+                        local nameLower = gui.Name:lower()
+                        local textLower = getButtonText(gui)
+
+                        if (string.find(nameLower, "speed") or string.find(textLower, "1x")) and not string.find(textLower, "2x") then
+                           clickGuiButton(gui)
+                           task.wait(1)
+                        end
+                     end
+                  end
+               end
+            end
+
+            task.wait(2)
+         end
+      end)
+   end,
+})
+
+-- 2. ออโต้ข้ามสคริปเวฟ (Auto Skip Wave)
+MiscTab:CreateToggle({
+   Name = "Auto Skip Wave (ออโต้ข้ามเวฟ)",
+   CurrentValue = false,
+   Flag = "AutoSkip",
+   Callback = function(Value)
+      autoSkip = Value
+      task.spawn(function()
+         while autoSkip do
+            -- ยิง RemoteEvent ที่เกี่ยวกับการ Skip Wave
+            for _, v in ipairs(ReplicatedStorage:GetDescendants()) do
+               if v:IsA("RemoteEvent") and string.find(v.Name:lower(), "skip") then
+                  v:FireServer()
+               end
+            end
+
+            -- ค้นหาปุ่ม Skip Wave บนหน้าจอ PlayerGui ที่เด้งขึ้นมาแล้วกดอัตโนมัติ
+            local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+            if playerGui then
+               for _, gui in ipairs(playerGui:GetDescendants()) do
+                  if (gui:IsA("TextButton") or gui:IsA("ImageButton")) and isGuiVisible(gui) then
+                     local nameLower = gui.Name:lower()
+                     local textLower = getButtonText(gui)
+
+                     if string.find(nameLower, "skip") or string.find(textLower, "skip wave") or textLower == "skip" then
+                        clickGuiButton(gui)
+                        task.wait(0.8)
+                     end
+                  end
+               end
+            end
+
+            task.wait(1.5)
+         end
+      end)
+   end,
+})
+
+-- 3. ออโต้กดเล่นซ้ำตอนจบด่าน (Auto Replay)
+MiscTab:CreateToggle({
+   Name = "Auto Replay (กดเล่นซ้ำอัตโนมัติเมื่อจบด่าน)",
+   CurrentValue = false,
+   Flag = "AutoReplay",
+   Callback = function(Value)
+      autoReplay = Value
+      task.spawn(function()
+         while autoReplay do
+            for _, v in ipairs(ReplicatedStorage:GetDescendants()) do
+               if v:IsA("RemoteEvent") then
+                  local rName = v.Name:lower()
+                  if string.find(rName, "replay") or 
+                     string.find(rName, "restart") or 
+                     string.find(rName, "playagain") or 
+                     string.find(rName, "retry") then
+                     v:FireServer()
+                  end
+               end
+            end
+
+            local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+            if playerGui then
+               for _, gui in ipairs(playerGui:GetDescendants()) do
+                  if (gui:IsA("TextButton") or gui:IsA("ImageButton")) and isGuiVisible(gui) then
+                     local nameLower = gui.Name:lower()
+                     local textLower = getButtonText(gui)
+
+                     if string.find(nameLower, "replay") or string.find(nameLower, "playagain") or string.find(nameLower, "retry") or
+                        string.find(textLower, "replay") or string.find(textLower, "play again") or string.find(textLower, "retry") then
+                        clickGuiButton(gui)
+                        task.wait(1)
+                     end
+                  end
+               end
+            end
+
+            task.wait(2)
+         end
+      end)
+   end,
+})
+
+MiscTab:CreateToggle({
+   Name = "ป้องกันหลุด (Anti-AFK)",
+   CurrentValue = true,
+   Flag = "AntiAFK",
+   Callback = function(Value)
+      antiAfk = Value
+   end,
+})
